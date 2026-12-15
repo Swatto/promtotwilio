@@ -47,6 +47,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # go.mod says "go 1.27"; without this the runner's cached 1.27.x is
+          # used, which can lag behind a stdlib security release.
+          check-latest: true
           cache: false
 
       # Only reports vulnerabilities in code the binary actually calls.
