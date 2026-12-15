@@ -1,59 +1,64 @@
 package handler
 
 import (
-	"fmt"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
 )
 
-// FormatMessage formats an alert into a message string ready to be sent via SMS.
-// It extracts the summary/description, replaces label placeholders, adds timestamps,
-// alert names, resolved prefixes, and custom prefixes, then truncates if needed.
+var errNoText = errors.New("alert missing summary and description annotations")
+
+// FormatMessage formats an alert into a message string ready to be sent via SMS:
+// [prefix ]["RESOLVED: "]["[alertname] "]"<text>" alert starts at <time>
+// where <text> is the summary (or description) with $labels.xxx replaced.
+// The quotes and start time are only added when startsAt is valid RFC3339.
+// The result is truncated to MaxMessageLength runes.
 func FormatMessage(alert *Alert, status string, config *Config) (string, error) {
-	// Try to get summary first (user-defined annotation, may not exist)
-	body := alert.GetAnnotation("summary")
-
-	// If summary is missing or empty (including whitespace-only), try description as fallback
-	if strings.TrimSpace(body) == "" {
-		body = alert.GetAnnotation("description")
-		if strings.TrimSpace(body) == "" {
+	text := alert.Annotations.Summary
+	if strings.TrimSpace(text) == "" {
+		text = alert.Annotations.Description
+		if strings.TrimSpace(text) == "" {
 			slog.Error("send: alert missing summary and description annotations")
-			return "", fmt.Errorf("alert missing summary and description annotations")
+			return "", errNoText
 		}
 	}
 
-	body = FindAndReplaceLabels(body, alert)
-
-	// startsAt is guaranteed but only include timestamp if valid RFC3339 format
-	if alert.StartsAt != "" {
-		if parsedStartsAt, err := time.Parse(time.RFC3339, alert.StartsAt); err == nil {
-			body = "\"" + body + "\"" + " alert starts at " + parsedStartsAt.Format(time.RFC1123)
-		}
-	}
-
-	// Extract alert name from labels.alertname (always present per AlertManager spec, but handle gracefully)
-	alertName := alert.GetLabel("alertname")
-	if strings.TrimSpace(alertName) != "" {
-		body = "[" + alertName + "] " + body
-	}
-
-	// Add "RESOLVED: " prefix for resolved alerts
-	if status == "resolved" {
-		body = "RESOLVED: " + body
-	}
-
-	// Add custom message prefix if configured (added last so it appears first in final message)
+	var b strings.Builder
+	b.Grow(len(config.MessagePrefix) + len(text) + 96)
 	if config.MessagePrefix != "" {
-		body = config.MessagePrefix + " " + body
+		b.WriteString(config.MessagePrefix)
+		b.WriteByte(' ')
+	}
+	if status == "resolved" {
+		b.WriteString("RESOLVED: ")
+	}
+	if name := alert.Labels["alertname"]; strings.TrimSpace(name) != "" {
+		b.WriteByte('[')
+		b.WriteString(name)
+		b.WriteString("] ")
 	}
 
-	// Truncate message if it exceeds maximum length
+	var startsAt time.Time
+	timed := false
+	if alert.StartsAt != "" {
+		var err error
+		startsAt, err = time.Parse(time.RFC3339, alert.StartsAt)
+		timed = err == nil
+	}
+	if timed {
+		b.WriteByte('"')
+	}
+	writeLabels(&b, text, alert.Labels)
+	if timed {
+		var buf [len(time.RFC1123) + 8]byte
+		b.WriteString(`" alert starts at `)
+		b.Write(startsAt.AppendFormat(buf[:0], time.RFC1123))
+	}
+
 	maxLen := config.MaxMessageLength
 	if maxLen <= 0 {
 		maxLen = DefaultMaxMessageLength
 	}
-	body = TruncateMessage(body, maxLen)
-
-	return body, nil
+	return TruncateMessage(b.String(), maxLen), nil
 }

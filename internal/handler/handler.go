@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -82,7 +83,9 @@ type Handler struct {
 	StartTime   time.Time
 	Version     string
 	rateLimiter *RateLimiter
-	metrics     *Metrics
+
+	// Prometheus counters, served by Metrics.
+	alertsProcessed, smsSent, smsFailed atomic.Uint64
 }
 
 // New creates a new Handler with the given configuration
@@ -105,7 +108,6 @@ func NewWithClient(cfg *Config, client TwilioClient, version string) *Handler {
 		Client:    client,
 		StartTime: time.Now(),
 		Version:   version,
-		metrics:   NewMetrics(),
 	}
 	if cfg.RateLimit > 0 {
 		h.rateLimiter = NewRateLimiter(cfg.RateLimit)
@@ -208,7 +210,7 @@ func (h *Handler) SendRequest(w http.ResponseWriter, r *http.Request) {
 	shouldProcess := status == "firing" || (status == "resolved" && h.Config.SendResolved)
 
 	if shouldProcess {
-		h.metrics.IncAlertsProcessed()
+		h.alertsProcessed.Add(1)
 		sem := make(chan struct{}, maxConcurrentSends)
 		var wg sync.WaitGroup
 		var mu sync.Mutex
@@ -230,21 +232,19 @@ func (h *Handler) SendRequest(w http.ResponseWriter, r *http.Request) {
 					defer mu.Unlock()
 					if sendErr != nil {
 						failed++
-						if !h.Config.DryRun {
-							h.metrics.IncSMSFailed()
-						}
 						sendErrors = append(sendErrors, fmt.Sprintf("Failed to send to %s: %v", rcv, sendErr))
 					} else {
 						sent++
-						if !h.Config.DryRun {
-							h.metrics.IncSMSSent()
-						}
 					}
 				})
 			}
 		}
 
 		wg.Wait()
+		if !h.Config.DryRun {
+			h.smsSent.Add(uint64(sent))
+			h.smsFailed.Add(uint64(failed))
+		}
 
 		response.Sent = sent
 		response.Failed = failed
