@@ -1,40 +1,24 @@
 package handler
 
-// AlertManagerPayload represents the top-level webhook payload from Alertmanager.
-// Based on Alertmanager's schema, the following fields are guaranteed:
-// - status: "firing" or "resolved"
-// - alerts: array (can be empty in theory, assume ≥1)
-// Other fields like groupLabels, commonLabels, etc. exist but may be empty.
+// AlertManagerPayload is the part of the Alertmanager webhook payload we use.
+// Other fields (groupLabels, commonLabels, externalURL...) are skipped while
+// decoding instead of being allocated.
 type AlertManagerPayload struct {
 	Status string  `json:"status"`
 	Alerts []Alert `json:"alerts"`
 }
 
-// Alert represents a single alert in the Alertmanager payload.
-// Guaranteed fields per alert:
-// - status
-// - labels (never null, at least contains alertname)
-// - annotations (may be empty {})
-// - startsAt
-// - endsAt (zero time if alert is firing)
-// - generatorURL
+// Alert is the part of one Alertmanager alert we use. Labels stay a map
+// because any of them can be referenced as $labels.<name>.
 type Alert struct {
-	Status       string            `json:"status"`
-	Labels       map[string]string `json:"labels"`
-	Annotations  map[string]string `json:"annotations"`
-	StartsAt     string            `json:"startsAt"`
-	EndsAt       string            `json:"endsAt"`
-	GeneratorURL string            `json:"generatorURL"`
+	Labels      map[string]string `json:"labels"`
+	Annotations Annotations       `json:"annotations"`
+	StartsAt    string            `json:"startsAt"`
 }
 
-// GetLabel returns the value of a label, or empty string if not present.
-// Labels like severity, instance, job are user-defined and may not exist.
-func (a *Alert) GetLabel(name string) string {
-	return a.Labels[name] // indexing a nil map yields ""
-}
-
-// GetAnnotation returns the value of an annotation, or empty string if not present.
-// Annotations like summary, description are user-defined and may not exist.
-func (a *Alert) GetAnnotation(name string) string {
-	return a.Annotations[name]
+// Annotations holds the only annotations the SMS text can come from. Keys are
+// matched case-sensitively, like the map they replace.
+type Annotations struct {
+	Summary     string `json:"summary,case:strict"`
+	Description string `json:"description,case:strict"`
 }
