@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.10](https://github.com/Swatto/promtotwilio/compare/v1.10.9...v1.10.10) (2026-12-15)
+
+
+### Dependencies
+
+* **docker:** update Go to 1.27.5 for stdlib security fixes ([#80](https://github.com/Swatto/promtotwilio/issues/80)) ([a7eb67e](https://github.com/Swatto/promtotwilio/commit/a7eb67ec5ee48564cd59e847bf21f95543caffc5))
+
 ## [1.10.9](https://github.com/Swatto/promtotwilio/compare/v1.10.8...v1.10.9) (2026-12-01)
 
 
