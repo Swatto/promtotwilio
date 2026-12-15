@@ -3,11 +3,9 @@ package handler
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -90,38 +88,4 @@ func BenchmarkFormatMessage(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-}
-
-// twilioOKBody mimics the size of a real Twilio 201 response (~900 bytes).
-var twilioOKBody = `{"sid":"SM` + strings.Repeat("0", 32) + `","body":"` + strings.Repeat("x", 150) + `"` + strings.Repeat(`,"field":"`+strings.Repeat("y", 40)+`"`, 14) + `}`
-
-// BenchmarkTwilioSendMessage sends SMS sequentially to a TLS server and reports
-// how many TCP+TLS connections were opened per message.
-func BenchmarkTwilioSendMessage(b *testing.B) {
-	var conns atomic.Int64
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(twilioOKBody))
-	}))
-	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
-		if s == http.StateNew {
-			conns.Add(1)
-		}
-	}
-	srv.StartTLS()
-	defer srv.Close()
-
-	c := NewTwilioClient("AC123", "AC123", "token", srv.URL)
-	c.httpClient.Transport = srv.Client().Transport.(*http.Transport).Clone()
-	tr := c.httpClient.Transport.(*http.Transport)
-	tr.MaxIdleConnsPerHost = maxConcurrentSends
-	ctx := context.Background()
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := c.SendMessage(ctx, "+32470000001", "+32470000000", "hello"); err != nil {
-			b.Fatal(err)
-		}
-	}
-	b.ReportMetric(float64(conns.Load())/float64(b.N), "conns/op")
 }

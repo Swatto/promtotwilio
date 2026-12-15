@@ -52,7 +52,9 @@ func FuzzTruncateMessage(f *testing.F) {
 	f.Add("ééééé", 2)
 	f.Fuzz(func(t *testing.T, s string, n int) {
 		if !utf8.ValidString(s) || n < 0 || n > 400 {
-			t.Skip() // JSON-decoded text is always valid UTF-8; MaxMessageLength >= 1
+			// JSON-decoded text is valid UTF-8; only an env MESSAGE_PREFIX with invalid
+			// bytes differs (kept raw instead of turned into U+FFFD). MaxMessageLength >= 1.
+			t.Skip()
 		}
 		if got, want := TruncateMessage(s, n), refTruncate(s, n); got != want {
 			t.Fatalf("TruncateMessage(%q, %d) = %q, want %q", s, n, got, want)
