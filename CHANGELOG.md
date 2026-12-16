@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.10.11](https://github.com/Swatto/promtotwilio/compare/v1.10.10...v1.10.11) (2026-12-16)
+
+
+### Performance
+
+* format alerts without regexp and decode only the fields we use ([#84](https://github.com/Swatto/promtotwilio/issues/84)) ([79e8202](https://github.com/Swatto/promtotwilio/commit/79e8202cf670d5eb4610afa9cdb366e93e94dcc7))
+
+
+### Dependencies
+
+* **docker:** refresh base image digests ([#86](https://github.com/Swatto/promtotwilio/issues/86)) ([d68ebcf](https://github.com/Swatto/promtotwilio/commit/d68ebcf8e9b57a6afd516d43e1e9fe51d1e90117))
+
 ## [1.10.10](https://github.com/Swatto/promtotwilio/compare/v1.10.9...v1.10.10) (2026-12-15)
 
 
