@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -198,47 +199,107 @@ func TestSendRequest(t *testing.T) {
 }
 
 func TestSendRequest_MixedStatus(t *testing.T) {
-	mockClient := &MockTwilioClient{}
-	h := NewWithClient(&Config{
-		Receivers:    []string{"+1234567890"},
-		Sender:       "+0987654321",
-		SendResolved: true,
-	}, mockClient, "test")
+	// Alertmanager reports the group as firing while any member is firing.
+	const mixed = `{
+		"version":"4","groupKey":"{}:{alertname=TestAlert}","status":"firing",
+		"alerts":[
+			{"status":"firing","labels":{"alertname":"TestAlert","instance":"node-a"},"annotations":{"summary":"$labels.instance down"},"startsAt":"2024-01-15T10:30:00Z"},
+			{"status":"resolved","labels":{"alertname":"TestAlert","instance":"node-b"},"annotations":{"summary":"$labels.instance recovered"},"startsAt":"2024-01-15T10:30:00Z"},
+			{"annotations":{"summary":"Legacy group status"}},
+			{"status":"unknown","annotations":{"summary":"Do not send"}}
+		]}`
+	const firing = `[TestAlert] "node-a down" alert starts at Mon, 15 Jan 2024 10:30:00 UTC`
+	const resolved = `RESOLVED: [TestAlert] "node-b recovered" alert starts at Mon, 15 Jan 2024 10:30:00 UTC`
 
-	// Send firing alert
-	firingReq := httptest.NewRequest(http.MethodPost, "/send",
-		bytes.NewBufferString(`{"status":"firing","alerts":[{"annotations":{"summary":"Firing alert"},"startsAt":"2024-01-15T10:30:00Z"}]}`))
-	firingReq.Header.Set("Content-Type", "application/json")
-	w1 := httptest.NewRecorder()
-
-	h.SendRequest(w1, firingReq)
-
-	if w1.Code != http.StatusOK {
-		t.Fatalf("firing: status got %d, want %d", w1.Code, http.StatusOK)
+	tests := []struct {
+		name         string
+		payload      string
+		sendResolved bool
+		wantBodies   []string
+		wantBatches  uint64
+	}{
+		{
+			name: "mixed group with resolved disabled", payload: mixed,
+			wantBodies: []string{firing, "Legacy group status"}, wantBatches: 1,
+		},
+		{
+			name: "mixed group with resolved enabled", payload: mixed, sendResolved: true,
+			wantBodies: []string{firing, resolved, "Legacy group status"}, wantBatches: 1,
+		},
+		{
+			name:       "ignored resolved and invalid alerts need no annotations",
+			payload:    `{"status":"firing","alerts":[{"status":"resolved"},{"status":"unknown"},{"status":"firing","annotations":{"summary":"Active"}}]}`,
+			wantBodies: []string{"Active"}, wantBatches: 1,
+		},
+		{
+			name: "invalid alert needs no annotations even with resolved enabled", sendResolved: true,
+			payload:    `{"status":"firing","alerts":[{"status":"unknown"},{"status":"firing","annotations":{"summary":"Active"}}]}`,
+			wantBodies: []string{"Active"}, wantBatches: 1,
+		},
+		{
+			name: "missing and empty item statuses inherit resolved group", sendResolved: true,
+			payload:    `{"status":"resolved","alerts":[{"annotations":{"summary":"Legacy"}},{"status":"","annotations":{"summary":"Empty status"}}]}`,
+			wantBodies: []string{"RESOLVED: Legacy", "RESOLVED: Empty status"}, wantBatches: 1,
+		},
+		{
+			name:    "resolved group gate stays disabled",
+			payload: `{"status":"resolved","alerts":[{"status":"firing","annotations":{"summary":"Contradictory status"}}]}`,
+		},
+		{
+			name: "invalid group gate stays disabled", sendResolved: true,
+			payload: `{"status":"unknown","alerts":[{"status":"firing","annotations":{"summary":"Contradictory status"}}]}`,
+		},
 	}
-	if mockClient.CallCount() != 1 {
-		t.Fatalf("firing: call count got %d, want 1", mockClient.CallCount())
-	}
-	if strings.Contains(mockClient.GetCall(0).Body, "RESOLVED:") {
-		t.Errorf("firing alert should not have RESOLVED prefix, got %q", mockClient.GetCall(0).Body)
-	}
 
-	// Send resolved alert
-	resolvedReq := httptest.NewRequest(http.MethodPost, "/send",
-		bytes.NewBufferString(`{"status":"resolved","alerts":[{"annotations":{"summary":"Resolved alert"},"startsAt":"2024-01-15T10:30:00Z"}]}`))
-	resolvedReq.Header.Set("Content-Type", "application/json")
-	w2 := httptest.NewRecorder()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &MockTwilioClient{}
+			cfg := Config{
+				Receivers:    []string{"+1234567890", "+1111111111"},
+				Sender:       "+0987654321",
+				SendResolved: tt.sendResolved,
+			}
+			h := NewWithClient(&cfg, mock, "test")
+			req := httptest.NewRequest(http.MethodPost, "/send", strings.NewReader(tt.payload))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.SendRequest(w, req)
 
-	h.SendRequest(w2, resolvedReq)
+			if w.Code != http.StatusOK {
+				t.Errorf("status: got %d, want 200", w.Code)
+			}
+			var got SendResponse
+			if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			wantSent := len(tt.wantBodies) * len(cfg.Receivers)
+			if !got.Success || got.Sent != wantSent || got.Failed != 0 || got.Errors == nil || len(got.Errors) != 0 {
+				t.Errorf("response: got %+v, want Success=true, Sent=%d, Failed=0, Errors=[]", got, wantSent)
+			}
 
-	if w2.Code != http.StatusOK {
-		t.Fatalf("resolved: status got %d, want %d", w2.Code, http.StatusOK)
-	}
-	if mockClient.CallCount() != 2 {
-		t.Fatalf("resolved: call count got %d, want 2", mockClient.CallCount())
-	}
-	if !strings.Contains(mockClient.GetCall(1).Body, "RESOLVED:") {
-		t.Errorf("resolved alert should have RESOLVED prefix, got %q", mockClient.GetCall(1).Body)
+			// Sending is concurrent; compare the exact (recipient, body) multiset, not order.
+			var gotCalls, wantCalls []string
+			for i := range mock.CallCount() {
+				call := mock.GetCall(i)
+				if call.From != cfg.Sender {
+					t.Errorf("sender: got %q, want %q", call.From, cfg.Sender)
+				}
+				gotCalls = append(gotCalls, call.To+":"+call.Body)
+			}
+			for _, receiver := range cfg.Receivers {
+				for _, body := range tt.wantBodies {
+					wantCalls = append(wantCalls, receiver+":"+body)
+				}
+			}
+			slices.Sort(gotCalls)
+			slices.Sort(wantCalls)
+			if !slices.Equal(gotCalls, wantCalls) {
+				t.Errorf("calls: got %q, want %q", gotCalls, wantCalls)
+			}
+			if h.alertsProcessed.Load() != tt.wantBatches || h.smsSent.Load() != uint64(wantSent) || h.smsFailed.Load() != 0 {
+				t.Errorf("metrics: batches=%d sent=%d failed=%d, want %d/%d/0", h.alertsProcessed.Load(), h.smsSent.Load(), h.smsFailed.Load(), tt.wantBatches, wantSent)
+			}
+		})
 	}
 }
 

@@ -206,10 +206,12 @@ func (h *Handler) SendRequest(w http.ResponseWriter, r *http.Request) {
 		Errors:  []string{},
 	}
 
-	// Process alerts if status is "firing" or if status is "resolved" and SendResolved is enabled
-	shouldProcess := status == "firing" || (status == "resolved" && h.Config.SendResolved)
+	// Keep the group status gate and apply the same policy to each alert.
+	shouldProcess := func(status string) bool {
+		return status == "firing" || (status == "resolved" && h.Config.SendResolved)
+	}
 
-	if shouldProcess {
+	if shouldProcess(status) {
 		h.alertsProcessed.Add(1)
 		sem := make(chan struct{}, maxConcurrentSends)
 		var wg sync.WaitGroup
@@ -218,8 +220,18 @@ func (h *Handler) SendRequest(w http.ResponseWriter, r *http.Request) {
 		var sent, failed int
 
 		for i := range payload.Alerts {
+			alert := &payload.Alerts[i]
+			// A firing group may contain resolved alerts. Older/minimal
+			// payloads omit the individual status and inherit the group status.
+			alertStatus := alert.Status
+			if alertStatus == "" {
+				alertStatus = status
+			}
+			if !shouldProcess(alertStatus) {
+				continue
+			}
 			// Format once per alert; the body is identical for every receiver.
-			body, fmtErr := FormatMessage(&payload.Alerts[i], status, h.Config)
+			body, fmtErr := FormatMessage(alert, alertStatus, h.Config)
 			for _, rcv := range receivers {
 				sem <- struct{}{}
 				wg.Go(func() {
