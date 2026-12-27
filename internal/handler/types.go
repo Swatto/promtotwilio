@@ -11,6 +11,7 @@ type AlertManagerPayload struct {
 // Alert is the part of one Alertmanager alert we use. Labels stay a map
 // because any of them can be referenced as $labels.<name>.
 type Alert struct {
+	Status      string            `json:"status"` // May be omitted by older/minimal senders
 	Labels      map[string]string `json:"labels"`
 	Annotations Annotations       `json:"annotations"`
 	StartsAt    string            `json:"startsAt"`
