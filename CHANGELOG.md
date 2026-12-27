@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.12](https://github.com/Swatto/promtotwilio/compare/v1.10.11...v1.10.12) (2026-12-27)
+
+
+### Bug fixes
+
+* respect per-alert status in Alertmanager batches ([#89](https://github.com/Swatto/promtotwilio/issues/89)) ([2cc1060](https://github.com/Swatto/promtotwilio/commit/2cc1060164a66f40a9b18e3b112744586d657fa1))
+
 ## [1.10.11](https://github.com/Swatto/promtotwilio/compare/v1.10.10...v1.10.11) (2026-12-23)
 
 
